@@ -11,15 +11,19 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 3. **Clean separation for scaling**: Keep stateless HTTP APIs, stateful real-time WebSocket servers, frontend UI, and database access cleanly separated under `apps/` and `packages/`.
 
 ## Repository Structure
+- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`. Exposes `GET /health` for health checks (e.g., Kubernetes probes).
 - `apps/*` — Standalone applications (e.g., `web` frontend, `http` API server, `ws` WebSocket server).
+- `packages/shared` — Internal shared TypeScript types and API contracts (`@2d-metaverse/shared`), referenced via `workspace:*`.
 - `packages/*` — Internal shared packages (e.g., `shared` types/schemas, `db` schema/client), referenced via `workspace:*`.
 - `.devcontainer/` — Minimal Debian Bookworm + Node 22 Linux environment for Windows hosts.
 - `.agents/rules/` — Antigravity workspace-specific rules.
 
 ## Toolchain & Commands
-- **Runtime**: Node.js `>= 22`
+- **Runtime**: Node.js `>= 22.18` (native TypeScript execution for `dev`/`test` scripts)
 - **Package manager**: `pnpm` only (never commit `package-lock.json` or `yarn.lock`).
 - **Task runner**: Turborepo (`turbo.json`).
+- **HTTP framework**: Hono (`@hono/node-server`).
+- **Testing**: Built-in Node.js test runner (`node --test`).
 
 Common root commands:
 ```bash
@@ -27,6 +31,7 @@ pnpm install       # Install workspace dependencies
 pnpm dev           # Run all apps in dev mode
 pnpm build         # Build all workspaces
 pnpm typecheck     # Typecheck all workspaces
+pnpm test          # Run tests across workspaces
 pnpm lint          # Lint all workspaces
 ```
 
