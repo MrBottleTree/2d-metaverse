@@ -23,6 +23,7 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 - **Package manager**: `pnpm` only (never commit `package-lock.json` or `yarn.lock`).
 - **Task runner**: Turborepo (`turbo.json`).
 - **HTTP framework**: Hono (`@hono/node-server`).
+- **Validation**: Zod (schemas defined in `packages/shared`, types inferred via `z.infer`).
 - **Testing**: Built-in Node.js test runner (`node --test`).
 
 Common root commands:
