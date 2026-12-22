@@ -1,9 +1,14 @@
 import { eq, getTableColumns, getTableName } from "drizzle-orm";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import test from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import { Pool } from "pg";
-import { createDb, runMigrations, users } from "./index.ts";
+import {
+  createDb,
+  runMigrations,
+  users,
+  type DatabaseClient,
+} from "./index.ts";
 
 function getPgErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") {
@@ -22,105 +27,140 @@ function getPgErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-test("createDb throws when databaseUrl is missing or blank", () => {
-  assert.throws(() => createDb(""), /DATABASE_URL is required/);
-  assert.throws(() => createDb("   "), /DATABASE_URL is required/);
-});
+describe("packages/db unit tests", () => {
+  it("createDb throws when databaseUrl is missing or blank", () => {
+    assert.throws(() => createDb(""), /DATABASE_URL is required/);
+    assert.throws(() => createDb("   "), /DATABASE_URL is required/);
+  });
 
-test("users table defines expected minimal columns", () => {
-  assert.equal(getTableName(users), "users");
-  const columns = getTableColumns(users);
-  assert.deepEqual(
-    Object.values(columns).map((col) => col.name),
-    ["id", "username", "email", "password_hash", "created_at", "updated_at"],
-  );
+  it("users schema defines a table with a primary key", () => {
+    assert.equal(getTableName(users), "users");
+    const columns = Object.values(getTableColumns(users));
+    assert.ok(columns.length > 0);
+    assert.ok(columns.some((col) => col.primary));
+  });
 });
 
 const integrationUrl =
   process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 
-test("migrations and users CRUD work on an isolated database", async (t) => {
-  if (!integrationUrl) {
-    t.skip(
-      "Set TEST_DATABASE_URL or DATABASE_URL to run Postgres integration tests",
-    );
-    return;
-  }
+describe(
+  "users table (Postgres integration)",
+  {
+    skip: integrationUrl
+      ? false
+      : "Set TEST_DATABASE_URL or DATABASE_URL to run Postgres integration tests",
+  },
+  () => {
+    let adminPool: Pool;
+    let tempDbName: string;
+    let tempDbCreated = false;
+    let dbClient: DatabaseClient | undefined;
 
-  const adminUrl = new URL(integrationUrl);
-  adminUrl.pathname = "/postgres";
+    before(async () => {
+      const adminUrl = new URL(integrationUrl!);
+      adminUrl.pathname = "/postgres";
 
-  const tempDbName = `metaverse_test_${randomBytes(6).toString("hex")}`;
-  const tempUrl = new URL(integrationUrl);
-  tempUrl.pathname = `/${tempDbName}`;
+      tempDbName = `metaverse_test_${randomBytes(6).toString("hex")}`;
+      const tempUrl = new URL(integrationUrl!);
+      tempUrl.pathname = `/${tempDbName}`;
 
-  const adminPool = new Pool({ connectionString: adminUrl.toString() });
-  let tempDbCreated = false;
-  let dbClient: ReturnType<typeof createDb> | undefined;
+      adminPool = new Pool({ connectionString: adminUrl.toString() });
+      await adminPool.query(`CREATE DATABASE "${tempDbName}"`);
+      tempDbCreated = true;
 
-  try {
-    await adminPool.query(`CREATE DATABASE "${tempDbName}"`);
-    tempDbCreated = true;
+      await runMigrations(tempUrl.toString());
+      dbClient = createDb(tempUrl.toString());
+    });
 
-    await runMigrations(tempUrl.toString());
-    dbClient = createDb(tempUrl.toString());
+    beforeEach(async () => {
+      await dbClient!.pool.query(`TRUNCATE TABLE "${getTableName(users)}"`);
+    });
 
-    const [inserted] = await dbClient.db
-      .insert(users)
-      .values({
+    after(async () => {
+      if (dbClient) {
+        await dbClient.close();
+      }
+      if (tempDbCreated) {
+        await adminPool.query(
+          `DROP DATABASE IF EXISTS "${tempDbName}" WITH (FORCE)`,
+        );
+      }
+      if (adminPool) {
+        await adminPool.end();
+      }
+    });
+
+    it("migrated table columns match the Drizzle schema definition", async () => {
+      const { rows } = await dbClient!.pool.query<{ column_name: string }>(
+        `SELECT column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = $1`,
+        [getTableName(users)],
+      );
+
+      const dbColumns = rows.map((row) => row.column_name).sort();
+      const schemaColumns = Object.values(getTableColumns(users))
+        .map((col) => col.name)
+        .sort();
+
+      assert.deepEqual(dbColumns, schemaColumns);
+    });
+
+    it("inserts and fetches a user with database defaults", async () => {
+      const [inserted] = await dbClient!.db
+        .insert(users)
+        .values({
+          username: "alice",
+          email: "alice@example.com",
+          passwordHash: "hashed-password",
+        })
+        .returning();
+
+      assert.ok(inserted);
+      assert.match(
+        inserted.id,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+      assert.equal(inserted.username, "alice");
+      assert.equal(inserted.email, "alice@example.com");
+      assert.equal(inserted.passwordHash, "hashed-password");
+      assert.ok(inserted.createdAt instanceof Date);
+      assert.ok(inserted.updatedAt instanceof Date);
+
+      const [found] = await dbClient!.db
+        .select()
+        .from(users)
+        .where(eq(users.username, "alice"));
+      assert.equal(found?.id, inserted.id);
+    });
+
+    it("enforces unique constraints on username and email", async () => {
+      await dbClient!.db.insert(users).values({
         username: "alice",
         email: "alice@example.com",
         passwordHash: "hashed-password",
-      })
-      .returning();
+      });
 
-    assert.ok(inserted);
-    assert.match(
-      inserted.id,
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-    );
-    assert.equal(inserted.username, "alice");
-    assert.equal(inserted.email, "alice@example.com");
-    assert.equal(inserted.passwordHash, "hashed-password");
-    assert.ok(inserted.createdAt instanceof Date);
-    assert.ok(inserted.updatedAt instanceof Date);
-
-    const [found] = await dbClient.db
-      .select()
-      .from(users)
-      .where(eq(users.username, "alice"));
-    assert.equal(found?.id, inserted.id);
-
-    // Duplicate username must fail with Postgres unique_violation (23505)
-    await assert.rejects(
-      () =>
-        dbClient!.db.insert(users).values({
-          username: "alice",
-          email: "other@example.com",
-          passwordHash: "hashed-password",
-        }),
-      (err) => getPgErrorCode(err) === "23505",
-    );
-
-    // Duplicate email must fail with Postgres unique_violation (23505)
-    await assert.rejects(
-      () =>
-        dbClient!.db.insert(users).values({
-          username: "bob",
-          email: "alice@example.com",
-          passwordHash: "hashed-password",
-        }),
-      (err) => getPgErrorCode(err) === "23505",
-    );
-  } finally {
-    if (dbClient) {
-      await dbClient.close();
-    }
-    if (tempDbCreated) {
-      await adminPool.query(
-        `DROP DATABASE IF EXISTS "${tempDbName}" WITH (FORCE)`,
+      await assert.rejects(
+        () =>
+          dbClient!.db.insert(users).values({
+            username: "alice",
+            email: "other@example.com",
+            passwordHash: "hashed-password",
+          }),
+        (err) => getPgErrorCode(err) === "23505",
       );
-    }
-    await adminPool.end();
-  }
-});
+
+      await assert.rejects(
+        () =>
+          dbClient!.db.insert(users).values({
+            username: "bob",
+            email: "alice@example.com",
+            passwordHash: "hashed-password",
+          }),
+        (err) => getPgErrorCode(err) === "23505",
+      );
+    });
+  },
+);
