@@ -12,6 +12,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@2d-metaverse/db": "workspace:*",
     "@2d-metaverse/shared": "workspace:*",
     "@hono/node-server": "^2.1.13",
     "hono": "^5.0.3"
