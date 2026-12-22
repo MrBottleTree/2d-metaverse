@@ -1,0 +1,38 @@
+# AGENTS.md
+
+Guidelines for AI coding agents working in `MrBottleTree/2d-metaverse`.
+
+## Project Goal
+Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD` keys and share proximity-based audio & video when two or more players get close together over the internet.
+
+## Core Principles
+1. **Simplicity & minimalism first**: Prefer small, readable modules and minimal dependencies over heavy frameworks, premature abstractions, or boilerplate.
+2. **TypeScript end-to-end**: Keep shared types, validation schemas, and WebSocket/HTTP message contracts in a shared workspace package (`packages/shared`) so frontend and backend stay strictly in sync.
+3. **Clean separation for scaling**: Keep stateless HTTP APIs, stateful real-time WebSocket servers, frontend UI, and database access cleanly separated under `apps/` and `packages/`.
+
+## Repository Structure
+- `apps/*` — Standalone applications (e.g., `web` frontend, `http` API server, `ws` WebSocket server).
+- `packages/*` — Internal shared packages (e.g., `shared` types/schemas, `db` schema/client), referenced via `workspace:*`.
+- `.devcontainer/` — Minimal Debian Bookworm + Node 22 Linux environment for Windows hosts.
+- `.agents/rules/` — Antigravity workspace-specific rules.
+
+## Toolchain & Commands
+- **Runtime**: Node.js `>= 22`
+- **Package manager**: `pnpm` only (never commit `package-lock.json` or `yarn.lock`).
+- **Task runner**: Turborepo (`turbo.json`).
+
+Common root commands:
+```bash
+pnpm install       # Install workspace dependencies
+pnpm dev           # Run all apps in dev mode
+pnpm build         # Build all workspaces
+pnpm typecheck     # Typecheck all workspaces
+pnpm lint          # Lint all workspaces
+```
+
+## Git & Workflow Conventions
+- Never push directly to `main`; create a feature branch and open a Pull Request.
+- Keep commits small, logical, and focused (Conventional Commits style, e.g., `feat(...)`, `fix(...)`, `chore(...)`, `docs(...)`).
+- Maintain `LF` line endings (`.gitattributes` enforces `eol=lf`).
+- Run relevant verification commands (`pnpm build`, `pnpm typecheck`, tests) before committing or opening a PR.
+- Update `README.md` and `AGENTS.md` when adding new apps, packages, or architectural conventions.
