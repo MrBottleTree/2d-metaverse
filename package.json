@@ -3,16 +3,18 @@
   "private": true,
   "packageManager": "pnpm@12.21.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
     "lint": "turbo run lint",
     "clean": "turbo run clean"
   },
   "devDependencies": {
-    "turbo": "^2.11.17"
+    "turbo": "^2.11.17",
+    "typescript": "^7.1.2"
   }
 }
