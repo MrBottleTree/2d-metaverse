@@ -16,7 +16,7 @@
       "settings": {
         "terminal.integrated.defaultProfile.linux": "bash",
         "files.eol": "\n",
-        "typescript.tsdk": "node_modules/typescript/lib"
+        "js/ts.tsdk.path": "node_modules/typescript/lib"
       },
       "extensions": [
         "dbaeumer.vscode-eslint",
