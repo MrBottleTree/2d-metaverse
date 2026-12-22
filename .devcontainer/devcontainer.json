@@ -1,0 +1,26 @@
+{
+  "name": "2d-metaverse",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "remoteUser": "node",
+  "postCreateCommand": "if [ -f package.json ]; then pnpm install; fi",
+  "forwardPorts": [3000, 3001, 5173],
+  "portsAttributes": {
+    "3000": { "label": "HTTP Server", "onAutoForward": "silent" },
+    "3001": { "label": "WebSocket Server", "onAutoForward": "silent" },
+    "5173": { "label": "Web Frontend", "onAutoForward": "silent" }
+  },
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "files.eol": "\n"
+      },
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode"
+      ]
+    }
+  }
+}
