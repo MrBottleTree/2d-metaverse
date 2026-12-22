@@ -9,13 +9,15 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 1. **Simplicity & minimalism first**: Prefer small, readable modules and minimal dependencies over heavy frameworks, premature abstractions, or boilerplate.
 2. **TypeScript end-to-end**: Keep shared types, validation schemas, and WebSocket/HTTP message contracts in a shared workspace package (`packages/shared`) so frontend and backend stay strictly in sync.
 3. **Clean separation for scaling**: Keep stateless HTTP APIs, stateful real-time WebSocket servers, frontend UI, and database access cleanly separated under `apps/` and `packages/`.
+4. **URL-only database access & DI**: `packages/db` (`createDb(databaseUrl)`, `runMigrations(databaseUrl)`) never reads global env vars or holds module singletons. Pass `{ db }` via dependency injection (e.g., `createApp({ db })`) so unit/functionality tests can stub or omit `db` and integration tests can target isolated temporary databases.
 
 ## Repository Structure
-- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`. Exposes `GET /health` for health checks (e.g., Kubernetes probes).
+- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`. Exposes `GET /health` for health checks (e.g., Kubernetes probes). `DATABASE_URL` is optional at startup in `src/index.ts`.
 - `apps/*` — Standalone applications (e.g., `web` frontend, `http` API server, `ws` WebSocket server).
+- `packages/db` — Shared PostgreSQL schema, Drizzle ORM client factory (`createDb`), programmatic migrator (`runMigrations`), and SQL migrations (`drizzle/`), referenced via `workspace:*`.
 - `packages/shared` — Internal shared TypeScript types and API contracts (`@2d-metaverse/shared`), referenced via `workspace:*`.
-- `packages/*` — Internal shared packages (e.g., `shared` types/schemas, `db` schema/client), referenced via `workspace:*`.
-- `.devcontainer/` — Minimal Debian Bookworm + Node 22 Linux environment for Windows hosts.
+- `compose.yaml` — Root Docker Compose config defining the `postgres` service (reused by `.devcontainer/compose.yaml`).
+- `.devcontainer/` — Compose-based Debian Bookworm + Node 22 Linux environment with PostgreSQL for Windows/macOS/Linux hosts.
 - `.agents/rules/` — Antigravity workspace-specific rules.
 
 ## Toolchain & Commands
@@ -23,6 +25,7 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 - **Package manager**: `pnpm` only (never commit `package-lock.json` or `yarn.lock`).
 - **Task runner**: Turborepo (`turbo.json`).
 - **HTTP framework**: Hono (`@hono/node-server`).
+- **Database & ORM**: PostgreSQL + Drizzle ORM (`drizzle-orm`, `pg`, `drizzle-kit`).
 - **Validation**: Zod (schemas defined in `packages/shared`, types inferred via `z.infer`).
 - **Testing**: Built-in Node.js test runner (`node --test`).
 
@@ -34,6 +37,13 @@ pnpm build         # Build all workspaces
 pnpm typecheck     # Typecheck all workspaces
 pnpm test          # Run tests across workspaces
 pnpm lint          # Lint all workspaces
+pnpm db:up         # Start PostgreSQL container via Docker Compose
+pnpm db:down       # Stop Docker Compose containers
+pnpm db:logs       # Follow PostgreSQL container logs
+pnpm db:reset      # Reset PostgreSQL volume and restart
+pnpm db:generate   # Generate Drizzle SQL migrations from schema
+pnpm db:migrate    # Apply Drizzle SQL migrations using DATABASE_URL
+pnpm db:studio     # Launch Drizzle Studio
 ```
 
 ## Git & Workflow Conventions
