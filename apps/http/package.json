@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/index.js",
-    "dev": "node --watch src/index.ts",
-    "test": "node --test src/app.test.ts",
+    "start": "node --import ../../scripts/load-env.mjs dist/index.js",
+    "dev": "node --import ../../scripts/load-env.mjs --watch src/index.ts",
+    "test": "node --import ../../scripts/load-env.mjs --test src/app.test.ts",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },

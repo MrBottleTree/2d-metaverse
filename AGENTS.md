@@ -17,6 +17,7 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 - `packages/db` — Shared PostgreSQL schema, Drizzle ORM client factory (`createDb`), programmatic migrator (`runMigrations`), and SQL migrations (`drizzle/`), referenced via `workspace:*`.
 - `packages/shared` — Internal shared TypeScript types and API contracts (`@2d-metaverse/shared`), referenced via `workspace:*`.
 - `compose.yaml` — Root Docker Compose config defining the `postgres` service (reused by `.devcontainer/compose.yaml`).
+- `scripts/load-env.mjs` — Zero-dependency Node 22 preload script (`node --import ../../scripts/load-env.mjs`) that silently loads `.env` / `.env.local` (precedence: shell/`containerEnv` > package `.env.local` > package `.env` > root `.env.local` > root `.env`). Reuse this in new apps' `dev`/`start`/`test` scripts and keep `turbo.json` `inputs`/`env` updated.
 - `.devcontainer/` — Compose-based Debian Bookworm + Node 22 Linux environment with PostgreSQL for Windows/macOS/Linux hosts.
 - `.agents/rules/` — Antigravity workspace-specific rules.
 

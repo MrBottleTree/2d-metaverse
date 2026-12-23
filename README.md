@@ -17,10 +17,10 @@ pnpm dev
 ## Database & Migrations
 Inside the devcontainer, PostgreSQL starts automatically and `DATABASE_URL` is configured via `containerEnv` (`postgresql://postgres:postgres@postgres:5432/metaverse`).
 
-Outside the devcontainer, start PostgreSQL from the repo root (see `.env.example`):
+Outside the devcontainer, start PostgreSQL from the repo root and copy `.env.example` to `.env` (`.env` and `.env.local` at the repo root or package directory are loaded automatically by `test`, `dev`, `start`, and `db:*` scripts via `scripts/load-env.mjs`, without overriding already-set environment variables):
 ```bash
+cp .env.example .env
 pnpm db:up
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/metaverse
 pnpm db:migrate
 ```
 

@@ -15,11 +15,11 @@
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/index.test.ts",
+    "test": "node --import ../../scripts/load-env.mjs --test src/index.test.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio",
+    "db:migrate": "node --import ../../scripts/load-env.mjs node_modules/drizzle-kit/bin.cjs migrate",
+    "db:push": "node --import ../../scripts/load-env.mjs node_modules/drizzle-kit/bin.cjs push",
+    "db:studio": "node --import ../../scripts/load-env.mjs node_modules/drizzle-kit/bin.cjs studio",
     "clean": "rm -rf dist"
   },
   "dependencies": {
