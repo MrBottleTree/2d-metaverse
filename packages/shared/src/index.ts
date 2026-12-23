@@ -1,5 +1,23 @@
 import { z } from "zod";
 
+/**
+ * Shared HTTP status codes used consistently across backend handlers and frontend clients.
+ * `as const` preserves literal numeric types required by Hono's `context.json(body, status)`.
+ */
+export const HttpStatus = {
+  OK: 200,
+  CREATED: 201,
+  BAD_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  INTERNAL_SERVER_ERROR: 500,
+  SERVICE_UNAVAILABLE: 503,
+} as const;
+
+export type HttpStatusCode = (typeof HttpStatus)[keyof typeof HttpStatus];
+
 export const HealthResponseSchema = z.object({
   status: z.literal("ok"),
 });
@@ -22,6 +40,34 @@ export const PublicUserSchema = z.object({
 
 export type PublicUser = z.infer<typeof PublicUserSchema>;
 
+export interface SerializableUser {
+  id: string;
+  username: string;
+  email: string;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+}
+
+/**
+ * Projects a user record into the public API shape, explicitly omitting sensitive fields
+ * (such as `passwordHash`) and normalizing timestamps to ISO-8601 strings.
+ */
+export function toPublicUser(user: SerializableUser): PublicUser {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    createdAt:
+      user.createdAt instanceof Date
+        ? user.createdAt.toISOString()
+        : user.createdAt,
+    updatedAt:
+      user.updatedAt instanceof Date
+        ? user.updatedAt.toISOString()
+        : user.updatedAt,
+  };
+}
+
 export const UserIdParamSchema = z.object({
   id: z.uuid(),
 });
@@ -38,7 +84,7 @@ export const SignupRequestSchema = z.object({
       /^[a-zA-Z0-9_-]+$/,
       "Username may only contain letters, numbers, underscores, and hyphens",
     ),
-  email: z.email().trim().toLowerCase(),
+  email: z.string().trim().toLowerCase().pipe(z.email()),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters")
@@ -49,7 +95,7 @@ export type SignupRequest = z.infer<typeof SignupRequestSchema>;
 
 export const SigninRequestSchema = z
   .object({
-    email: z.email().trim().toLowerCase().optional(),
+    email: z.string().trim().toLowerCase().pipe(z.email()).optional(),
     username: z.string().trim().min(1).optional(),
     password: z.string().min(1, "Password is required"),
   })
