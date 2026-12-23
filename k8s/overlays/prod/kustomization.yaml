@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: metaverse-prod
+
+resources:
+  - namespace.yaml
+  - ../../base
+
+patches:
+  - path: service-patch.yaml
+
+images:
+  - name: ghcr.io/mrbottletree/2d-metaverse-http
+    newTag: latest
