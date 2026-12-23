@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node --import ../../scripts/load-env.mjs dist/index.js",
+    "migrate": "node --import ../../scripts/load-env.mjs dist/migrate.js",
     "dev": "node --import ../../scripts/load-env.mjs --watch src/index.ts",
     "test": "node --import ../../scripts/load-env.mjs --test src/app.test.ts",
     "typecheck": "tsc --noEmit",
