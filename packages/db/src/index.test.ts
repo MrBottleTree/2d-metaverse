@@ -5,6 +5,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { Pool } from "pg";
 import {
   createDb,
+  refreshTokens,
   runMigrations,
   users,
   type DatabaseClient,
@@ -36,6 +37,13 @@ describe("packages/db unit tests", () => {
   it("users schema defines a table with a primary key", () => {
     assert.equal(getTableName(users), "users");
     const columns = Object.values(getTableColumns(users));
+    assert.ok(columns.length > 0);
+    assert.ok(columns.some((col) => col.primary));
+  });
+
+  it("refresh_tokens schema defines a table with a primary key", () => {
+    assert.equal(getTableName(refreshTokens), "refresh_tokens");
+    const columns = Object.values(getTableColumns(refreshTokens));
     assert.ok(columns.length > 0);
     assert.ok(columns.some((col) => col.primary));
   });
@@ -73,7 +81,9 @@ describe("users table (Postgres integration)", () => {
   });
 
   beforeEach(async () => {
-    await dbClient!.pool.query(`TRUNCATE TABLE "${getTableName(users)}"`);
+    await dbClient!.pool.query(
+      `TRUNCATE TABLE "${getTableName(users)}" CASCADE`,
+    );
   });
 
   after(async () => {
@@ -91,19 +101,21 @@ describe("users table (Postgres integration)", () => {
   });
 
   it("migrated table columns match the Drizzle schema definition", async () => {
-    const { rows } = await dbClient!.pool.query<{ column_name: string }>(
-      `SELECT column_name
-       FROM information_schema.columns
-       WHERE table_schema = 'public' AND table_name = $1`,
-      [getTableName(users)],
-    );
+    for (const table of [users, refreshTokens]) {
+      const { rows } = await dbClient!.pool.query<{ column_name: string }>(
+        `SELECT column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = $1`,
+        [getTableName(table)],
+      );
 
-    const dbColumns = rows.map((row) => row.column_name).sort();
-    const schemaColumns = Object.values(getTableColumns(users))
-      .map((col) => col.name)
-      .sort();
+      const dbColumns = rows.map((row) => row.column_name).sort();
+      const schemaColumns = Object.values(getTableColumns(table))
+        .map((col) => col.name)
+        .sort();
 
-    assert.deepEqual(dbColumns, schemaColumns);
+      assert.deepEqual(dbColumns, schemaColumns);
+    }
   });
 
   it("inserts and fetches a user with database defaults", async () => {
@@ -160,5 +172,49 @@ describe("users table (Postgres integration)", () => {
         }),
       (err) => getPgErrorCode(err) === "23505",
     );
+  });
+
+  it("stores refresh tokens with unique token_hash and cascades on user delete", async () => {
+    const [user] = await dbClient!.db
+      .insert(users)
+      .values({
+        username: "alice",
+        email: "alice@example.com",
+        passwordHash: "hashed-password",
+      })
+      .returning();
+
+    const expiresAt = new Date(Date.now() + 60_000);
+    const [token] = await dbClient!.db
+      .insert(refreshTokens)
+      .values({
+        userId: user.id,
+        tokenHash: "sha256-token-hash",
+        expiresAt,
+      })
+      .returning();
+
+    assert.ok(token);
+    assert.equal(token.userId, user.id);
+    assert.equal(token.revokedAt, null);
+    assert.ok(token.createdAt instanceof Date);
+
+    await assert.rejects(
+      () =>
+        dbClient!.db.insert(refreshTokens).values({
+          userId: user.id,
+          tokenHash: "sha256-token-hash",
+          expiresAt,
+        }),
+      (err) => getPgErrorCode(err) === "23505",
+    );
+
+    await dbClient!.db.delete(users).where(eq(users.id, user.id));
+
+    const remaining = await dbClient!.db
+      .select()
+      .from(refreshTokens)
+      .where(eq(refreshTokens.userId, user.id));
+    assert.equal(remaining.length, 0);
   });
 });
