@@ -1,13 +1,15 @@
 import { createDb } from "@2d-metaverse/db";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
+import { loadAuthConfig } from "./auth/config.ts";
 
 const parsedPort = Number(process.env.PORT);
 const port = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const dbClient = databaseUrl ? createDb(databaseUrl) : undefined;
-const app = createApp({ db: dbClient?.db });
+const authConfig = loadAuthConfig(process.env);
+const app = createApp({ db: dbClient?.db, authConfig });
 
 const server = serve(
   {
