@@ -1,0 +1,106 @@
+name: Promote to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy (e.g. sha-abc1234). Leave blank to promote current staging release."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  packages: read
+
+concurrency:
+  group: gitops-prod
+  cancel-in-progress: false
+
+jobs:
+  promote-prod:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve target image tag and k8s manifests
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REPO="ghcr.io/${OWNER_LOWER}/2d-metaverse-http"
+
+          if git ls-remote --exit-code --heads origin gitops-staging >/dev/null 2>&1; then
+            git fetch origin gitops-staging --depth=1
+            rm -rf /tmp/k8s-snapshot
+            git archive origin/gitops-staging k8s | tar -x -C /tmp
+            mv /tmp/k8s /tmp/k8s-snapshot
+          else
+            rm -rf /tmp/k8s-snapshot
+            cp -R k8s /tmp/k8s-snapshot
+          fi
+
+          if [ -n "${INPUT_TAG}" ]; then
+            TARGET_TAG="${INPUT_TAG}"
+          else
+            TARGET_TAG="$(sed -n -E 's/^[[:space:]]*newTag:[[:space:]]*([^[:space:]]+).*/\1/p' /tmp/k8s-snapshot/overlays/staging/kustomization.yaml | head -n 1)"
+          fi
+
+          if [ -z "${TARGET_TAG}" ] || [ "${TARGET_TAG}" = "latest" ]; then
+            echo "Could not resolve a pinned image tag from staging. Pass image_tag explicitly or deploy staging first." >&2
+            exit 1
+          fi
+
+          if ! [[ "${TARGET_TAG}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid image_tag format: ${TARGET_TAG}" >&2
+            exit 1
+          fi
+
+          echo "Verifying ${IMAGE_REPO}:${TARGET_TAG} exists in GHCR..."
+          docker manifest inspect "${IMAGE_REPO}:${TARGET_TAG}" >/dev/null
+
+          echo "image_tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Update gitops-prod branch
+        env:
+          IMAGE_TAG: ${{ steps.resolve.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          sed -i -E "s|^([[:space:]]*newTag:[[:space:]]*).*|\1${IMAGE_TAG}|" \
+            /tmp/k8s-snapshot/overlays/prod/kustomization.yaml
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin gitops-prod >/dev/null 2>&1; then
+            git fetch origin gitops-prod --depth=1
+            git checkout -B gitops-prod origin/gitops-prod
+          else
+            git checkout --orphan gitops-prod
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          rm -rf k8s
+          cp -R /tmp/k8s-snapshot k8s
+          git add -A k8s
+
+          if git diff --cached --quiet; then
+            echo "Production is already on ${IMAGE_TAG}"
+            exit 0
+          fi
+
+          git commit -m "chore(gitops): promote prod ${IMAGE_TAG}"
+          git push origin HEAD:gitops-prod

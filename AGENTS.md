@@ -12,11 +12,14 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 4. **URL-only database access & DI**: `packages/db` (`createDb(databaseUrl)`, `runMigrations(databaseUrl)`) never reads global env vars or holds module singletons. Pass `{ db }` via dependency injection (e.g., `createApp({ db })`) so unit/functionality tests can stub or omit `db` and integration tests can target isolated temporary databases.
 
 ## Repository Structure
-- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`. Exposes `GET /health` for health checks (e.g., Kubernetes probes). `DATABASE_URL` is optional at startup in `src/index.ts`.
+- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`. Exposes `GET /health` for health checks (e.g., Kubernetes probes), a production `Dockerfile`, and a migration entrypoint (`src/migrate.ts`) for Kubernetes `initContainers`. `DATABASE_URL` is optional at startup in `src/index.ts`.
 - `apps/*` — Standalone applications (e.g., `web` frontend, `http` API server, `ws` WebSocket server).
 - `packages/db` — Shared PostgreSQL schema, Drizzle ORM client factory (`createDb`), programmatic migrator (`runMigrations`), and SQL migrations (`drizzle/`), referenced via `workspace:*`.
 - `packages/shared` — Internal shared TypeScript types and API contracts (`@2d-metaverse/shared`), referenced via `workspace:*`.
 - `compose.yaml` — Root Docker Compose config defining the `postgres` service (reused by `.devcontainer/compose.yaml`).
+- `k8s/` — Kubernetes Kustomize manifests (`base/`, `overlays/staging/`, `overlays/prod/`) and minimal Flux GitOps definitions (`flux/`) watching `gitops-staging` and `gitops-prod` branches.
+- `docs/deployment.md` — Server tuning, `k3s` + Flux setup, and production promotion guide.
+- `.github/workflows/` — CI (`test.yml`), Staging CD (`cd.yml`: test, build/push GHCR image, update `gitops-staging`), and Production promotion (`promote-prod.yml`: update `gitops-prod`).
 - `scripts/load-env.mjs` — Zero-dependency Node 22 preload script (`node --import ../../scripts/load-env.mjs`) that silently loads `.env` / `.env.local` (precedence: shell/`containerEnv` > package `.env.local` > package `.env` > root `.env.local` > root `.env`). Reuse this in new apps' `dev`/`start`/`test` scripts and keep `turbo.json` `inputs`/`env` updated.
 - `.devcontainer/` — Compose-based Debian Bookworm + Node 22 Linux environment with PostgreSQL for Windows/macOS/Linux hosts.
 - `.agents/rules/` — Antigravity workspace-specific rules.

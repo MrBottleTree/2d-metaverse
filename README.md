@@ -7,6 +7,8 @@ A multiplayer 2D Metaverse where players move around a shared 2D map using `WASD
 - `packages/db` — Shared PostgreSQL database package (`@2d-metaverse/db`) using Drizzle ORM + `pg`, exposing URL-only `createDb(databaseUrl)`, `runMigrations(databaseUrl)`, and the `users` schema with committed SQL migrations under `packages/db/drizzle/`.
 - `packages/shared` — Shared TypeScript types and API contracts.
 - `compose.yaml` — Standalone PostgreSQL 17 Docker Compose service (also reused automatically by `.devcontainer/compose.yaml`).
+- `k8s/` — Kubernetes Kustomize base, `staging`/`prod` overlays, and Flux GitOps manifests.
+- `docs/deployment.md` — Ubuntu Server laptop tuning, `k3s` + Flux setup, and production promotion guide.
 
 ## Quick Start
 ```bash
@@ -38,3 +40,6 @@ pnpm db:studio     # Open Drizzle Studio
 ## Testing with Databases
 - **Functionality / unit tests**: Pass a stub/fake `db` (or omit it) into `createApp({ db })`.
 - **Integration tests**: Set `TEST_DATABASE_URL` (or `DATABASE_URL`) and run `pnpm --filter @2d-metaverse/db test`. The test suite creates an isolated temporary database on that server, applies migrations via `runMigrations(url)`, runs assertions, and drops it on teardown.
+
+## Deployment (Continuous Deployment)
+Merging to `main` runs tests, builds the multi-stage container image (`apps/http/Dockerfile`), pushes it to GHCR (`ghcr.io/mrbottletree/2d-metaverse-http:sha-<short-sha>`), and updates the `gitops-staging` branch for pull-based reconciliation by Flux on `k3s`. Use the **Promote to Production** GitHub Action to promote a tested staging release to `gitops-prod`. See [`docs/deployment.md`](docs/deployment.md) for server setup and operations.

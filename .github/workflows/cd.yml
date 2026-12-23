@@ -1,0 +1,156 @@
+name: CD (Staging)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "apps/http/**"
+      - "packages/**"
+      - "k8s/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "turbo.json"
+      - ".dockerignore"
+      - ".github/workflows/cd.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: metaverse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d metaverse"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/metaverse
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/metaverse
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+
+  build-and-push:
+    needs: [verify]
+    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate Kubernetes Kustomize manifests
+        run: |
+          kubectl kustomize k8s/overlays/staging >/dev/null
+          kubectl kustomize k8s/overlays/prod >/dev/null
+          kubectl kustomize k8s/flux >/dev/null
+
+      - name: Compute image metadata
+        id: meta
+        run: |
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "image=ghcr.io/${OWNER_LOWER}/2d-metaverse-http" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push HTTP image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/http/Dockerfile
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.image_tag }}
+            ${{ steps.meta.outputs.image }}:staging
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-staging:
+    needs: [build-and-push]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: gitops-staging
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Update gitops-staging branch
+        env:
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          rm -rf /tmp/k8s-snapshot
+          cp -R k8s /tmp/k8s-snapshot
+
+          sed -i -E "s|^([[:space:]]*newTag:[[:space:]]*).*|\1${IMAGE_TAG}|" \
+            /tmp/k8s-snapshot/overlays/staging/kustomization.yaml
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin gitops-staging >/dev/null 2>&1; then
+            git fetch origin gitops-staging --depth=1
+            git checkout -B gitops-staging origin/gitops-staging
+          else
+            git checkout --orphan gitops-staging
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          rm -rf k8s
+          cp -R /tmp/k8s-snapshot k8s
+          git add -A k8s
+
+          if git diff --cached --quiet; then
+            echo "No changes to deploy on gitops-staging"
+            exit 0
+          fi
+
+          git commit -m "chore(gitops): deploy staging ${IMAGE_TAG}"
+          git push origin HEAD:gitops-staging
