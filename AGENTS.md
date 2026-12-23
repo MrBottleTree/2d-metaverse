@@ -48,6 +48,7 @@ pnpm db:studio     # Launch Drizzle Studio
 ```
 
 ## Git & Workflow Conventions
+- Follow the branch name, commit message, and pull request templates in `.agents/rules/git-conventions.md`.
 - Never push directly to `main`; create a feature branch and open a Pull Request.
 - Keep commits small, logical, and focused (Conventional Commits style, e.g., `feat(...)`, `fix(...)`, `chore(...)`, `docs(...)`).
 - Maintain `LF` line endings (`.gitattributes` enforces `eol=lf`).
