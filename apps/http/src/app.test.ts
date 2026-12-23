@@ -121,7 +121,9 @@ describe("apps/http unit tests", () => {
     assert.equal(entries[0].event, "http.request");
     assert.equal(entries[0].status, HttpStatus.OK);
     assert.equal(entries[0].path, "/ok");
-    assert.equal(typeof entries[0].durationMs, "number");
+    assert.equal(typeof entries[0].durationNs, "string");
+    assert.match(entries[0].durationNs as string, /^\d+$/);
+    assert.ok(BigInt(entries[0].durationNs as string) >= 0n);
 
     assert.equal(entries[1].level, "warn");
     assert.equal(entries[1].status, HttpStatus.BAD_REQUEST);

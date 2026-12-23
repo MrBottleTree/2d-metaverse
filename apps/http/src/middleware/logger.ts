@@ -9,16 +9,17 @@ export function createRequestLoggerMiddleware(
   logger: Logger,
 ): MiddlewareHandler {
   return async (context, next) => {
-    const startMs = Date.now();
+    const startNs = process.hrtime.bigint();
     await next();
 
-    const durationMs = Date.now() - startMs;
+    // Use monotonic high-resolution clock (nanoseconds); serialize as string since JSON.stringify rejects bigint.
+    const durationNs = (process.hrtime.bigint() - startNs).toString();
     const status = context.res.status;
     const meta = {
       method: context.req.method,
       path: context.req.path,
       status,
-      durationMs,
+      durationNs,
     };
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
