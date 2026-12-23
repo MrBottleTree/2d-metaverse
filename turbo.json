@@ -8,7 +8,13 @@
     "dev": {
       "cache": false,
       "persistent": true,
-      "passThroughEnv": ["DATABASE_URL", "PORT"]
+      "passThroughEnv": [
+        "DATABASE_URL",
+        "PORT",
+        "JWT_SECRET",
+        "JWT_ACCESS_TOKEN_TTL_SECONDS",
+        "REFRESH_TOKEN_TTL_SECONDS"
+      ]
     },
     "typecheck": {
       "dependsOn": ["^build"]

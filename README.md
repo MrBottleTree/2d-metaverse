@@ -3,9 +3,9 @@
 A multiplayer 2D Metaverse where players move around a shared 2D map using `WASD` keys and automatically share audio and video when two or more players get close together over the internet.
 
 ## Structure
-- `apps/http` — HTTP API server (Hono + `@hono/node-server`), exposing `GET /health` (`PORT`, default `3000`). Accepts an optional `DATABASE_URL` and wires `createApp({ db })` via dependency injection.
-- `packages/db` — Shared PostgreSQL database package (`@2d-metaverse/db`) using Drizzle ORM + `pg`, exposing URL-only `createDb(databaseUrl)`, `runMigrations(databaseUrl)`, and the `users` schema with committed SQL migrations under `packages/db/drizzle/`.
-- `packages/shared` — Shared TypeScript types and API contracts.
+- `apps/http` — HTTP API server (Hono + `@hono/node-server`) organized into sub-routers: `/health` (`GET /health`), `/auth` (`POST /auth/signup`, `POST /auth/signin`, `POST /auth/refresh`), and JWT-protected `/users` (`GET /users/:id`). Accepts optional `DATABASE_URL` and auth env overrides (`JWT_SECRET`, `JWT_ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS`) and wires `createApp({ db, authConfig })` via dependency injection.
+- `packages/db` — Shared PostgreSQL database package (`@2d-metaverse/db`) using Drizzle ORM + `pg`, exposing URL-only `createDb(databaseUrl)`, `runMigrations(databaseUrl)`, and the `users` and `refresh_tokens` schemas with committed SQL migrations under `packages/db/drizzle/`.
+- `packages/shared` — Shared TypeScript types, Zod schemas, and API contracts.
 - `compose.yaml` — Standalone PostgreSQL 17 Docker Compose service (also reused automatically by `.devcontainer/compose.yaml`).
 
 ## Quick Start

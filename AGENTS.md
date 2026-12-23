@@ -12,7 +12,7 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 4. **URL-only database access & DI**: `packages/db` (`createDb(databaseUrl)`, `runMigrations(databaseUrl)`) never reads global env vars or holds module singletons. Pass `{ db }` via dependency injection (e.g., `createApp({ db })`) so unit/functionality tests can stub or omit `db` and integration tests can target isolated temporary databases.
 
 ## Repository Structure
-- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`. Exposes `GET /health` for health checks (e.g., Kubernetes probes). `DATABASE_URL` is optional at startup in `src/index.ts`.
+- `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`, organized into sub-routers (`src/routes/health.ts`, `src/routes/auth.ts`, `src/routes/users.ts`) with stateless JWT verification middleware (`src/middleware/auth.ts`). `DATABASE_URL` is optional at startup in `src/index.ts`.
 - `apps/*` — Standalone applications (e.g., `web` frontend, `http` API server, `ws` WebSocket server).
 - `packages/db` — Shared PostgreSQL schema, Drizzle ORM client factory (`createDb`), programmatic migrator (`runMigrations`), and SQL migrations (`drizzle/`), referenced via `workspace:*`.
 - `packages/shared` — Internal shared TypeScript types and API contracts (`@2d-metaverse/shared`), referenced via `workspace:*`.
