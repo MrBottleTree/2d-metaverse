@@ -11,7 +11,14 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "lint": "turbo run lint",
-    "clean": "turbo run clean"
+    "clean": "turbo run clean",
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down",
+    "db:logs": "docker compose logs -f postgres",
+    "db:reset": "docker compose down -v && docker compose up -d postgres",
+    "db:generate": "pnpm --filter @2d-metaverse/db db:generate",
+    "db:migrate": "pnpm --filter @2d-metaverse/db db:migrate",
+    "db:studio": "pnpm --filter @2d-metaverse/db db:studio"
   },
   "devDependencies": {
     "turbo": "^2.11.17",

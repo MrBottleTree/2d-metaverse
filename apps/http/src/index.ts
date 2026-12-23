@@ -1,8 +1,13 @@
+import { createDb } from "@2d-metaverse/db";
 import { serve } from "@hono/node-server";
-import { app } from "./app.ts";
+import { createApp } from "./app.ts";
 
 const parsedPort = Number(process.env.PORT);
 const port = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
+
+const databaseUrl = process.env.DATABASE_URL?.trim();
+const dbClient = databaseUrl ? createDb(databaseUrl) : undefined;
+const app = createApp({ db: dbClient?.db });
 
 const server = serve(
   {
@@ -16,8 +21,16 @@ const server = serve(
 
 const shutdown = (signal: NodeJS.Signals) => {
   console.log(`Received ${signal}, shutting down HTTP server`);
-  server.close(() => {
-    process.exit(0);
+  server.close(async () => {
+    if (dbClient) {
+      try {
+        await dbClient.close();
+      } catch (error) {
+        console.error("Error closing database pool:", error);
+        process.exitCode = 1;
+      }
+    }
+    process.exit();
   });
 };
 
