@@ -2,6 +2,9 @@ import { createDb } from "@2d-metaverse/db";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { loadAuthConfig } from "./auth/config.ts";
+import { createLogger } from "./lib/logger.ts";
+
+const logger = createLogger();
 
 const parsedPort = Number(process.env.PORT);
 const port = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
@@ -9,7 +12,7 @@ const port = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 const databaseUrl = process.env.DATABASE_URL?.trim();
 const dbClient = databaseUrl ? createDb(databaseUrl) : undefined;
 const authConfig = loadAuthConfig(process.env);
-const app = createApp({ db: dbClient?.db, authConfig });
+const app = createApp({ db: dbClient?.db, authConfig, logger });
 
 const server = serve(
   {
@@ -17,18 +20,24 @@ const server = serve(
     port,
   },
   (info) => {
-    console.log(`HTTP server listening on http://localhost:${info.port}`);
+    logger.info("http.server.started", {
+      port: info.port,
+      databaseConfigured: Boolean(dbClient),
+    });
   },
 );
 
 const shutdown = (signal: NodeJS.Signals) => {
-  console.log(`Received ${signal}, shutting down HTTP server`);
+  logger.info("http.server.shutting_down", { signal });
   server.close(async () => {
     if (dbClient) {
       try {
         await dbClient.close();
+        logger.info("http.server.db_closed");
       } catch (error) {
-        console.error("Error closing database pool:", error);
+        logger.error("http.server.db_close_failed", {
+          message: error instanceof Error ? error.message : String(error),
+        });
         process.exitCode = 1;
       }
     }

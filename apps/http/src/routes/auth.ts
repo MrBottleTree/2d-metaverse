@@ -1,16 +1,20 @@
 import {
   and,
   eq,
+  getPgErrorCode,
   gt,
   isNull,
+  PgErrorCode,
   refreshTokens,
   users,
   type Database,
 } from "@2d-metaverse/db";
 import {
+  HttpStatus,
   RefreshRequestSchema,
   SigninRequestSchema,
   SignupRequestSchema,
+  toPublicUser,
   type AuthResponse,
   type ErrorResponse,
   type RefreshResponse,
@@ -23,38 +27,43 @@ import {
   hashRefreshToken,
   signAccessToken,
 } from "../auth/tokens.ts";
-import {
-  getPgErrorCode,
-  parseJsonBody,
-  toPublicUser,
-} from "../lib/helpers.ts";
+import { parseJsonBody } from "../lib/helpers.ts";
+import type { Logger } from "../lib/logger.ts";
 
 export interface AuthRouterDeps {
   db?: Database;
   authConfig: AuthConfig;
+  logger: Logger;
 }
 
-export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
+export function createAuthRouter({ db, authConfig, logger }: AuthRouterDeps) {
   const router = new Hono();
 
   router.post("/signup", async (context) => {
     if (!db) {
+      logger.error("auth.signup.db_unconfigured");
       return context.json<ErrorResponse>(
         { error: "Database not configured" },
-        503,
+        HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
 
     const body = await parseJsonBody(context);
     if (!body.ok) {
-      return context.json<ErrorResponse>({ error: "Invalid JSON body" }, 400);
+      logger.warn("auth.signup.invalid_json");
+      return context.json<ErrorResponse>(
+        { error: "Invalid JSON body" },
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     const parsed = SignupRequestSchema.safeParse(body.data);
     if (!parsed.success) {
+      const reason = parsed.error.issues[0]?.message ?? "Invalid signup payload";
+      logger.warn("auth.signup.validation_failed", { reason });
       return context.json<ErrorResponse>(
-        { error: parsed.error.issues[0]?.message ?? "Invalid signup payload" },
-        400,
+        { error: reason },
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -69,15 +78,18 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
         .returning();
       createdUser = inserted;
     } catch (error) {
-      if (getPgErrorCode(error) === "23505") {
+      if (getPgErrorCode(error) === PgErrorCode.UNIQUE_VIOLATION) {
+        logger.warn("auth.signup.conflict", { username });
         return context.json<ErrorResponse>(
           { error: "Username or email already exists" },
-          409,
+          HttpStatus.CONFLICT,
         );
       }
       throw error;
     }
 
+    // Store only a SHA-256 hash of the 256-bit random refresh token; unexpected DB
+    // failures bubble to the app's global `onError` handler and are logged as 500s.
     const refreshToken = generateRefreshToken();
     const expiresAt = new Date(
       Date.now() + authConfig.refreshTokenTtlSeconds * 1000,
@@ -90,6 +102,10 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
     });
 
     const accessToken = await signAccessToken(createdUser, authConfig);
+    logger.info("auth.signup.succeeded", {
+      userId: createdUser.id,
+      username: createdUser.username,
+    });
 
     return context.json<AuthResponse>(
       {
@@ -97,28 +113,35 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
         accessToken,
         refreshToken,
       },
-      201,
+      HttpStatus.CREATED,
     );
   });
 
   router.post("/signin", async (context) => {
     if (!db) {
+      logger.error("auth.signin.db_unconfigured");
       return context.json<ErrorResponse>(
         { error: "Database not configured" },
-        503,
+        HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
 
     const body = await parseJsonBody(context);
     if (!body.ok) {
-      return context.json<ErrorResponse>({ error: "Invalid JSON body" }, 400);
+      logger.warn("auth.signin.invalid_json");
+      return context.json<ErrorResponse>(
+        { error: "Invalid JSON body" },
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     const parsed = SigninRequestSchema.safeParse(body.data);
     if (!parsed.success) {
+      const reason = parsed.error.issues[0]?.message ?? "Invalid signin payload";
+      logger.warn("auth.signin.validation_failed", { reason });
       return context.json<ErrorResponse>(
-        { error: parsed.error.issues[0]?.message ?? "Invalid signin payload" },
-        400,
+        { error: reason },
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -133,7 +156,13 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
     const [user] = await db.select().from(users).where(condition).limit(1);
 
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
-      return context.json<ErrorResponse>({ error: "Invalid credentials" }, 401);
+      logger.warn("auth.signin.failed", {
+        identifierType: email && username ? "both" : email ? "email" : "username",
+      });
+      return context.json<ErrorResponse>(
+        { error: "Invalid credentials" },
+        HttpStatus.UNAUTHORIZED,
+      );
     }
 
     const refreshToken = generateRefreshToken();
@@ -148,6 +177,10 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
     });
 
     const accessToken = await signAccessToken(user, authConfig);
+    logger.info("auth.signin.succeeded", {
+      userId: user.id,
+      username: user.username,
+    });
 
     return context.json<AuthResponse>(
       {
@@ -155,28 +188,35 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
         accessToken,
         refreshToken,
       },
-      200,
+      HttpStatus.OK,
     );
   });
 
   router.post("/refresh", async (context) => {
     if (!db) {
+      logger.error("auth.refresh.db_unconfigured");
       return context.json<ErrorResponse>(
         { error: "Database not configured" },
-        503,
+        HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
 
     const body = await parseJsonBody(context);
     if (!body.ok) {
-      return context.json<ErrorResponse>({ error: "Invalid JSON body" }, 400);
+      logger.warn("auth.refresh.invalid_json");
+      return context.json<ErrorResponse>(
+        { error: "Invalid JSON body" },
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     const parsed = RefreshRequestSchema.safeParse(body.data);
     if (!parsed.success) {
+      const reason = parsed.error.issues[0]?.message ?? "Invalid refresh payload";
+      logger.warn("auth.refresh.validation_failed", { reason });
       return context.json<ErrorResponse>(
-        { error: parsed.error.issues[0]?.message ?? "Invalid refresh payload" },
-        400,
+        { error: reason },
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -187,6 +227,9 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
       now.getTime() + authConfig.refreshTokenTtlSeconds * 1000,
     );
 
+    // Atomically revoke the presented refresh token and issue a rotated replacement.
+    // Checking `expiresAt > now` validates that the *refresh token* is still valid —
+    // clients can proactively refresh at any time before their short-lived access token expires.
     const rotatedUser = await db.transaction(async (tx) => {
       const [revoked] = await tx
         .update(refreshTokens)
@@ -224,20 +267,22 @@ export function createAuthRouter({ db, authConfig }: AuthRouterDeps) {
     });
 
     if (!rotatedUser) {
+      logger.warn("auth.refresh.failed");
       return context.json<ErrorResponse>(
         { error: "Invalid or expired refresh token" },
-        401,
+        HttpStatus.UNAUTHORIZED,
       );
     }
 
     const accessToken = await signAccessToken(rotatedUser, authConfig);
+    logger.info("auth.refresh.succeeded", { userId: rotatedUser.id });
 
     return context.json<RefreshResponse>(
       {
         accessToken,
         refreshToken: nextRefreshToken,
       },
-      200,
+      HttpStatus.OK,
     );
   });
 
