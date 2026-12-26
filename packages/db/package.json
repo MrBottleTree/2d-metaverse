@@ -15,7 +15,7 @@
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
     "typecheck": "tsc --noEmit",
-    "test": "node --import ../../scripts/load-env.mjs --test src/index.test.ts",
+    "test": "node --import ../../scripts/load-env.mjs --test \"src/**/*.test.ts\"",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --import ../../scripts/load-env.mjs node_modules/drizzle-kit/bin.cjs migrate",
     "db:push": "node --import ../../scripts/load-env.mjs node_modules/drizzle-kit/bin.cjs push",
