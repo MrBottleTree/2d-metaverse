@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: metaverse
+
+# Keep jobs/db-migrate.yaml outside Kustomize so pre-rollout migration Jobs
+# can be applied separately without conflicting with immutable completed Jobs.
+resources:
+  - namespace.yaml
+  - postgres/pvc.yaml
+  - postgres/deployment.yaml
+  - postgres/service.yaml
+  - http/configmap.yaml
+  - http/deployment.yaml
+  - http/service.yaml
+
+images:
+  - name: ghcr.io/mrbottletree/2d-metaverse/http
+    newTag: latest

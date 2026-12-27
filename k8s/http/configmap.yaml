@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: http-config
+  namespace: metaverse
+  labels:
+    app.kubernetes.io/name: http
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: 2d-metaverse
+data:
+  PORT: "3000"
+  JWT_ACCESS_TOKEN_TTL_SECONDS: "900"
+  REFRESH_TOKEN_TTL_SECONDS: "604800"
