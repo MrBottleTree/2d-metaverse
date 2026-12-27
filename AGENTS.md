@@ -20,6 +20,7 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 - `scripts/load-env.mjs` — Zero-dependency Node 22 preload script (`node --import ../../scripts/load-env.mjs`) that silently loads `.env` / `.env.local` (precedence: shell/`containerEnv` > package `.env.local` > package `.env` > root `.env.local` > root `.env`). Reuse this in new apps' `dev`/`start`/`test` scripts and keep `turbo.json` `inputs`/`env` updated.
 - `.devcontainer/` — Compose-based Debian Bookworm + Node 22 Linux environment with PostgreSQL for Windows/macOS/Linux hosts.
 - `.agents/rules/` — Antigravity workspace-specific rules.
+- `.agents/skills/` — Antigravity workspace skills (e.g., `resolve-github-issue` for end-to-end issue resolution with unit commits, PR creation, and CI watching).
 
 ## Toolchain & Commands
 - **Runtime**: Node.js `>= 22.18` (native TypeScript execution for `dev`/`test` scripts)
