@@ -1,0 +1,459 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      services:
+        description: "Services to build and deploy ('all' or comma-separated list, e.g. 'http')"
+        required: false
+        default: "all"
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-laptop
+  cancel-in-progress: false
+
+env:
+  IMAGE_REGISTRY: ghcr.io/mrbottletree/2d-metaverse
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.resolve.outputs.services }}
+      has_services: ${{ steps.resolve.outputs.has_services }}
+      short_sha: ${{ steps.resolve.outputs.short_sha }}
+      k8s_changed: ${{ steps.resolve.outputs.k8s_changed }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Auto-discovers every service under apps/*/Dockerfile so adding new services
+      # or shared packages never requires maintaining brittle path-filter lists.
+      - name: Discover deployable services
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SERVICES: ${{ inputs.services }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          all_services="$(
+            find apps -mindepth 2 -maxdepth 2 -name Dockerfile \
+              | sed -E 's|^apps/([^/]+)/Dockerfile$|\1|' \
+              | sort \
+              | jq -Rcs 'split("\n") | map(select(length > 0))'
+          )"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            raw="${INPUT_SERVICES:-all}"
+            trimmed="$(echo "$raw" | xargs)"
+            if [ -z "$trimmed" ] || [ "$trimmed" = "all" ]; then
+              services="$all_services"
+            else
+              services="$(
+                jq -cn \
+                  --arg raw "$trimmed" \
+                  --argjson allowed "$all_services" '
+                    ($raw | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | unique) as $req |
+                    ($req - $allowed) as $invalid |
+                    if ($req | length) == 0 then
+                      error("No services specified in inputs.services")
+                    elif ($invalid | length) > 0 then
+                      error("Unknown service(s): " + ($invalid | join(", ")) + ". Discovered: " + ($allowed | join(", ")))
+                    else
+                      $req
+                    end
+                  '
+              )"
+            fi
+            k8s_changed="false"
+          else
+            services="$all_services"
+            # k8s/ is excluded from Docker builds via .dockerignore, so check it directly
+            # so manifest-only commits still roll out even when container images are unchanged.
+            if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "$BEFORE_SHA" >/dev/null 2>&1 || true
+              if git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- k8s/ 2>/dev/null; then
+                k8s_changed="false"
+              else
+                k8s_changed="true"
+              fi
+            else
+              k8s_changed="true"
+            fi
+          fi
+
+          if [ "$(jq 'length > 0' <<< "$services")" = "true" ]; then
+            has_services="true"
+          else
+            has_services="false"
+          fi
+
+          echo "Discovered services: $services (short_sha=$SHORT_SHA, k8s_changed=$k8s_changed)"
+          {
+            echo "services=$services"
+            echo "has_services=$has_services"
+            echo "short_sha=$SHORT_SHA"
+            echo "k8s_changed=$k8s_changed"
+          } >> "$GITHUB_OUTPUT"
+
+  build-and-push:
+    needs: discover
+    if: needs.discover.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.discover.outputs.services) }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build ${{ matrix.service }} image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: apps/${{ matrix.service }}/Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_REGISTRY }}/${{ matrix.service }}:sha-${{ needs.discover.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Push ${{ matrix.service }} image if changed vs GHCR
+        shell: bash
+        env:
+          SERVICE: ${{ matrix.service }}
+          SHORT_SHA: ${{ needs.discover.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+
+          IMAGE="${IMAGE_REGISTRY}/${SERVICE}"
+          SHA_TAG="${IMAGE}:sha-${SHORT_SHA}"
+          LATEST_TAG="${IMAGE}:latest"
+
+          # Compare filesystem layer digests and runtime config (ignoring build timestamps).
+          fingerprint() {
+            docker image inspect "$1" --format \
+              '{{json .RootFS.Layers}}|{{json .Config.Env}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .Config.ExposedPorts}}|{{json .Config.User}}|{{json .Config.WorkingDir}}'
+          }
+
+          local_fp="$(fingerprint "$SHA_TAG")"
+          remote_fp=""
+          if docker pull -q "$LATEST_TAG" >/dev/null 2>&1; then
+            remote_fp="$(fingerprint "$LATEST_TAG")"
+          fi
+
+          if [ -n "$remote_fp" ] && [ "$local_fp" = "$remote_fp" ]; then
+            echo "${SERVICE}: built image matches existing ${LATEST_TAG}; skipping push."
+            changed=false
+            if docker manifest inspect "$SHA_TAG" >/dev/null 2>&1; then
+              deploy_tag="sha-${SHORT_SHA}"
+            else
+              deploy_tag="latest"
+            fi
+          else
+            echo "${SERVICE}: image changed (or not yet in GHCR); pushing ${SHA_TAG} and ${LATEST_TAG}."
+            docker tag "$SHA_TAG" "$LATEST_TAG"
+            docker push "$SHA_TAG"
+            docker push "$LATEST_TAG"
+            changed=true
+            deploy_tag="sha-${SHORT_SHA}"
+          fi
+
+          jq -cn \
+            --arg service "$SERVICE" \
+            --argjson changed "$changed" \
+            --arg tag "$deploy_tag" \
+            '{service: $service, changed: $changed, tag: $tag}' > "build-result-${SERVICE}.json"
+
+      - name: Upload ${{ matrix.service }} build result
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-result-${{ matrix.service }}
+          path: build-result-${{ matrix.service }}.json
+          retention-days: 1
+
+  deploy:
+    needs: [discover, build-and-push]
+    if: needs.discover.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download build results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: build-result-*
+          path: build-results
+          merge-multiple: true
+
+      - name: Evaluate deploy plan
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          K8S_CHANGED: ${{ needs.discover.outputs.k8s_changed }}
+        run: |
+          set -euo pipefail
+
+          results="$(jq -cs 'sort_by(.service)' build-results/build-result-*.json)"
+          any_image_changed="$(jq -r 'any(.[]; .changed)' <<< "$results")"
+          service_tags="$(jq -r 'map("\(.service)=\(.tag)") | join(",")' <<< "$results")"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$any_image_changed" = "true" ] || [ "$K8S_CHANGED" = "true" ]; then
+            should_deploy="true"
+            echo "Deploy required (event=$EVENT_NAME, any_image_changed=$any_image_changed, k8s_changed=$K8S_CHANGED): $service_tags"
+          else
+            should_deploy="false"
+            echo "All built images match existing GHCR :latest and k8s/ is unchanged; skipping deploy."
+          fi
+
+          {
+            echo "should_deploy=$should_deploy"
+            echo "service_tags=$service_tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.plan.outputs.should_deploy == 'true'
+        uses: actions/checkout@v7
+
+      - name: Connect to Tailscale
+        if: steps.plan.outputs.should_deploy == 'true'
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Configure SSH and verify laptop reachability
+        if: steps.plan.outputs.should_deploy == 'true'
+        shell: bash
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          LAPTOP_USER: ${{ secrets.LAPTOP_USER }}
+          LAPTOP_HOST: ${{ secrets.LAPTOP_HOST }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/id_cd"
+          chmod 600 "$HOME/.ssh/id_cd"
+
+          cat > "$HOME/.ssh/config" <<EOF
+          Host laptop
+            HostName ${LAPTOP_HOST}
+            User ${LAPTOP_USER}
+            IdentityFile ${HOME}/.ssh/id_cd
+            IdentitiesOnly yes
+            BatchMode yes
+            ConnectTimeout 15
+            StrictHostKeyChecking accept-new
+          EOF
+          chmod 600 "$HOME/.ssh/config"
+
+          if ! ssh -o ConnectTimeout=15 laptop "echo 'SSH connection to laptop established.'"; then
+            echo "Error: Could not reach laptop over Tailscale SSH within 15s (is it powered on and connected?)." >&2
+            exit 1
+          fi
+
+      - name: Sync k8s manifests to laptop
+        if: steps.plan.outputs.should_deploy == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tar -czf - -C k8s . | ssh -o ConnectTimeout=15 laptop '
+            set -euo pipefail
+            mkdir -p "$HOME/2d-metaverse-cd"
+            rm -rf "$HOME/2d-metaverse-cd/k8s.tmp"
+            mkdir -p "$HOME/2d-metaverse-cd/k8s.tmp"
+            tar -xzf - -C "$HOME/2d-metaverse-cd/k8s.tmp"
+            rm -rf "$HOME/2d-metaverse-cd/k8s"
+            mv "$HOME/2d-metaverse-cd/k8s.tmp" "$HOME/2d-metaverse-cd/k8s"
+          '
+
+      - name: Run pre-rollout migrations and deploy on minikube
+        if: steps.plan.outputs.should_deploy == 'true'
+        shell: bash
+        env:
+          SHORT_SHA: ${{ needs.discover.outputs.short_sha }}
+          SERVICE_TAGS_CSV: ${{ steps.plan.outputs.service_tags }}
+        run: |
+          set -euo pipefail
+
+          ssh -o ConnectTimeout=15 laptop "bash -se -- '$SHORT_SHA' '$SERVICE_TAGS_CSV' '$IMAGE_REGISTRY'" <<'EOF'
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:/usr/local/bin:/snap/bin:$PATH"
+
+          SHORT_SHA="$1"
+          SERVICE_TAGS_CSV="$2"
+          IMAGE_REGISTRY="$3"
+          IFS=',' read -r -a SERVICE_TAGS <<< "$SERVICE_TAGS_CSV"
+
+          if ! command -v kubectl >/dev/null 2>&1; then
+            echo "Error: kubectl is not installed or not on PATH on the laptop." >&2
+            exit 1
+          fi
+
+          cd "$HOME/2d-metaverse-cd"
+
+          # 1. Ensure namespace exists
+          kubectl apply -f k8s/namespace.yaml
+
+          # 2. Idempotently sync metaverse-secrets from laptop-local secrets.env
+          SECRETS_FILE="$HOME/.config/2d-metaverse/secrets.env"
+          if [ -f "$SECRETS_FILE" ]; then
+            echo "Syncing metaverse-secrets from $SECRETS_FILE..."
+            kubectl -n metaverse create secret generic metaverse-secrets \
+              --from-env-file="$SECRETS_FILE" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          else
+            echo "Notice: $SECRETS_FILE not found; verifying existing metaverse-secrets..."
+            kubectl -n metaverse get secret metaverse-secrets >/dev/null
+          fi
+
+          # 3. Ensure Postgres is running and ready before running migrations
+          kubectl apply -f k8s/postgres/
+          kubectl -n metaverse rollout status deployment/postgres --timeout=120s
+
+          # 4. Run pre-rollout DB migration Job when the http image is part of this deploy
+          http_tag=""
+          for entry in "${SERVICE_TAGS[@]}"; do
+            svc="${entry%%=*}"
+            tag="${entry#*=}"
+            if [ "$svc" = "http" ]; then
+              http_tag="$tag"
+              break
+            fi
+          done
+
+          if [ -n "$http_tag" ]; then
+            MIGRATE_JOB="db-migrate-${SHORT_SHA}"
+            MIGRATE_IMAGE="${IMAGE_REGISTRY}/http:${http_tag}"
+            echo "Running pre-rollout migration Job ${MIGRATE_JOB} (${MIGRATE_IMAGE})..."
+
+            # Delete any prior job for the same SHA so workflow_dispatch re-runs are idempotent
+            kubectl -n metaverse delete job "$MIGRATE_JOB" --ignore-not-found --wait=true
+
+            ESCAPED_REGISTRY="${IMAGE_REGISTRY//./\\.}"
+            rendered_job="$(
+              sed -E \
+                -e "s|^  name: db-migrate$|  name: ${MIGRATE_JOB}|" \
+                -e "s|(image: ${ESCAPED_REGISTRY}/http)(:[^[:space:]]*)?$|\1:${http_tag}|" \
+                k8s/jobs/db-migrate.yaml
+            )"
+
+            if ! grep -Fqx "  name: ${MIGRATE_JOB}" <<< "$rendered_job" || \
+               ! grep -Fq "image: ${MIGRATE_IMAGE}" <<< "$rendered_job"; then
+              echo "Error: Failed to substitute Job name or image in k8s/jobs/db-migrate.yaml." >&2
+              exit 1
+            fi
+
+            kubectl apply -f - <<< "$rendered_job"
+
+            if ! kubectl -n metaverse wait --for=condition=complete "job/${MIGRATE_JOB}" --timeout=120s; then
+              echo "Error: Migration Job ${MIGRATE_JOB} failed or timed out." >&2
+              kubectl -n metaverse describe "job/${MIGRATE_JOB}" >&2 || true
+              kubectl -n metaverse logs "job/${MIGRATE_JOB}" --all-containers=true >&2 || true
+              exit 1
+            fi
+
+            kubectl -n metaverse logs "job/${MIGRATE_JOB}" --all-containers=true || true
+          fi
+
+          # 5. Update image tag(s) in k8s/kustomization.yaml and apply via Kustomize
+          if command -v kustomize >/dev/null 2>&1; then
+            echo "Updating k8s/kustomization.yaml image tags with kustomize..."
+            (
+              cd k8s
+              for entry in "${SERVICE_TAGS[@]}"; do
+                svc="${entry%%=*}"
+                tag="${entry#*=}"
+                kustomize edit set image "${IMAGE_REGISTRY}/${svc}=${IMAGE_REGISTRY}/${svc}:${tag}"
+              done
+            )
+          else
+            echo "Notice: standalone kustomize binary not found; updating k8s/kustomization.yaml via awk fallback."
+            for entry in "${SERVICE_TAGS[@]}"; do
+              svc="${entry%%=*}"
+              tag="${entry#*=}"
+              img="${IMAGE_REGISTRY}/${svc}"
+              tmp_file="$(mktemp)"
+              if ! awk -v img="$img" -v tag="$tag" '
+                BEGIN { in_img = 0; updated = 0 }
+                /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+                  val = $0
+                  sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "", val)
+                  sub(/[[:space:]]*$/, "", val)
+                  in_img = (val == img)
+                  print
+                  next
+                }
+                in_img && /^[[:space:]]*newTag:/ {
+                  sub(/newTag:[[:space:]]*[^[:space:]]*/, "newTag: " tag)
+                  in_img = 0
+                  updated = 1
+                  print
+                  next
+                }
+                in_img && (/^[[:space:]]*-/ || /^[^[:space:]]/) {
+                  in_img = 0
+                }
+                { print }
+                END {
+                  if (!updated) exit 2
+                }
+              ' k8s/kustomization.yaml > "$tmp_file"; then
+                rm -f "$tmp_file"
+                echo "Error: Could not update newTag for ${img} in k8s/kustomization.yaml (install kustomize or declare the image under images:)." >&2
+                exit 1
+              fi
+              mv "$tmp_file" k8s/kustomization.yaml
+            done
+          fi
+
+          kubectl apply -k k8s/
+
+          # 6. Verify rollout health for each deployed service
+          for entry in "${SERVICE_TAGS[@]}"; do
+            svc="${entry%%=*}"
+            echo "Verifying rollout for deployment/${svc}..."
+            if ! kubectl -n metaverse rollout status "deployment/${svc}" --timeout=120s; then
+              echo "Error: Rollout failed for deployment/${svc}." >&2
+              kubectl -n metaverse get pods -l "app.kubernetes.io/name=${svc}" -o wide >&2 || true
+              kubectl -n metaverse describe deployment "${svc}" >&2 || true
+              kubectl -n metaverse logs "deployment/${svc}" --tail=100 >&2 || true
+              exit 1
+            fi
+          done
+
+          echo "Deployment completed successfully for: ${SERVICE_TAGS_CSV}."
+          EOF
+
+      - name: Clean up SSH key
+        if: always()
+        shell: bash
+        run: rm -f "$HOME/.ssh/id_cd" "$HOME/.ssh/config"
