@@ -23,73 +23,75 @@ env:
   IMAGE_REGISTRY: ghcr.io/mrbottletree/2d-metaverse
 
 jobs:
-  changes:
+  discover:
     runs-on: ubuntu-latest
     outputs:
       services: ${{ steps.resolve.outputs.services }}
       has_services: ${{ steps.resolve.outputs.has_services }}
       short_sha: ${{ steps.resolve.outputs.short_sha }}
+      k8s_changed: ${{ steps.resolve.outputs.k8s_changed }}
 
     steps:
       - uses: actions/checkout@v7
 
-      # To add a new deployable service (e.g. ws, web):
-      # 1. Add a filter entry below matching its paths and shared dependencies.
-      # 2. Add the service name to ALL_SERVICES in the "Resolve target services" step.
-      - name: Detect changed services
-        id: filter
-        if: github.event_name == 'push'
-        uses: dorny/paths-filter@v4
-        with:
-          filters: |
-            http:
-              - 'apps/http/**'
-              - 'packages/shared/**'
-              - 'packages/db/**'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'package.json'
-              - 'turbo.json'
-              - '.dockerignore'
-              - 'k8s/**'
-
-      - name: Resolve target services
+      # Auto-discovers every service under apps/*/Dockerfile so adding new services
+      # or shared packages never requires maintaining brittle path-filter lists.
+      - name: Discover deployable services
         id: resolve
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_SERVICES: ${{ inputs.services }}
-          FILTER_CHANGES: ${{ steps.filter.outputs.changes }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
 
-          ALL_SERVICES='["http"]'
           SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          all_services="$(
+            find apps -mindepth 2 -maxdepth 2 -name Dockerfile \
+              | sed -E 's|^apps/([^/]+)/Dockerfile$|\1|' \
+              | sort \
+              | jq -Rcs 'split("\n") | map(select(length > 0))'
+          )"
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             raw="${INPUT_SERVICES:-all}"
             trimmed="$(echo "$raw" | xargs)"
             if [ -z "$trimmed" ] || [ "$trimmed" = "all" ]; then
-              services="$ALL_SERVICES"
+              services="$all_services"
             else
               services="$(
                 jq -cn \
                   --arg raw "$trimmed" \
-                  --argjson allowed "$ALL_SERVICES" '
+                  --argjson allowed "$all_services" '
                     ($raw | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | unique) as $req |
                     ($req - $allowed) as $invalid |
                     if ($req | length) == 0 then
                       error("No services specified in inputs.services")
                     elif ($invalid | length) > 0 then
-                      error("Unknown service(s): " + ($invalid | join(", ")) + ". Allowed: " + ($allowed | join(", ")))
+                      error("Unknown service(s): " + ($invalid | join(", ")) + ". Discovered: " + ($allowed | join(", ")))
                     else
                       $req
                     end
                   '
               )"
             fi
+            k8s_changed="false"
           else
-            services="$(jq -c '.' <<< "${FILTER_CHANGES:-[]}")"
+            services="$all_services"
+            # k8s/ is excluded from Docker builds via .dockerignore, so check it directly
+            # so manifest-only commits still roll out even when container images are unchanged.
+            if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "$BEFORE_SHA" >/dev/null 2>&1 || true
+              if git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- k8s/ 2>/dev/null; then
+                k8s_changed="false"
+              else
+                k8s_changed="true"
+              fi
+            else
+              k8s_changed="true"
+            fi
           fi
 
           if [ "$(jq 'length > 0' <<< "$services")" = "true" ]; then
@@ -98,21 +100,22 @@ jobs:
             has_services="false"
           fi
 
-          echo "Target services: $services (short_sha=$SHORT_SHA)"
+          echo "Discovered services: $services (short_sha=$SHORT_SHA, k8s_changed=$k8s_changed)"
           {
             echo "services=$services"
             echo "has_services=$has_services"
             echo "short_sha=$SHORT_SHA"
+            echo "k8s_changed=$k8s_changed"
           } >> "$GITHUB_OUTPUT"
 
   build-and-push:
-    needs: changes
-    if: needs.changes.outputs.has_services == 'true'
+    needs: discover
+    if: needs.discover.outputs.has_services == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        service: ${{ fromJSON(needs.changes.outputs.services) }}
+        service: ${{ fromJSON(needs.discover.outputs.services) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -127,34 +130,124 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.service }} image
+      - name: Build ${{ matrix.service }} image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: apps/${{ matrix.service }}/Dockerfile
-          push: true
-          tags: |
-            ${{ env.IMAGE_REGISTRY }}/${{ matrix.service }}:sha-${{ needs.changes.outputs.short_sha }}
-            ${{ env.IMAGE_REGISTRY }}/${{ matrix.service }}:latest
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_REGISTRY }}/${{ matrix.service }}:sha-${{ needs.discover.outputs.short_sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
+      - name: Push ${{ matrix.service }} image if changed vs GHCR
+        shell: bash
+        env:
+          SERVICE: ${{ matrix.service }}
+          SHORT_SHA: ${{ needs.discover.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+
+          IMAGE="${IMAGE_REGISTRY}/${SERVICE}"
+          SHA_TAG="${IMAGE}:sha-${SHORT_SHA}"
+          LATEST_TAG="${IMAGE}:latest"
+
+          # Compare filesystem layer digests and runtime config (ignoring build timestamps).
+          fingerprint() {
+            docker image inspect "$1" --format \
+              '{{json .RootFS.Layers}}|{{json .Config.Env}}|{{json .Config.Cmd}}|{{json .Config.Entrypoint}}|{{json .Config.ExposedPorts}}|{{json .Config.User}}|{{json .Config.WorkingDir}}'
+          }
+
+          local_fp="$(fingerprint "$SHA_TAG")"
+          remote_fp=""
+          if docker pull -q "$LATEST_TAG" >/dev/null 2>&1; then
+            remote_fp="$(fingerprint "$LATEST_TAG")"
+          fi
+
+          if [ -n "$remote_fp" ] && [ "$local_fp" = "$remote_fp" ]; then
+            echo "${SERVICE}: built image matches existing ${LATEST_TAG}; skipping push."
+            changed=false
+            if docker manifest inspect "$SHA_TAG" >/dev/null 2>&1; then
+              deploy_tag="sha-${SHORT_SHA}"
+            else
+              deploy_tag="latest"
+            fi
+          else
+            echo "${SERVICE}: image changed (or not yet in GHCR); pushing ${SHA_TAG} and ${LATEST_TAG}."
+            docker tag "$SHA_TAG" "$LATEST_TAG"
+            docker push "$SHA_TAG"
+            docker push "$LATEST_TAG"
+            changed=true
+            deploy_tag="sha-${SHORT_SHA}"
+          fi
+
+          jq -cn \
+            --arg service "$SERVICE" \
+            --argjson changed "$changed" \
+            --arg tag "$deploy_tag" \
+            '{service: $service, changed: $changed, tag: $tag}' > "build-result-${SERVICE}.json"
+
+      - name: Upload ${{ matrix.service }} build result
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-result-${{ matrix.service }}
+          path: build-result-${{ matrix.service }}.json
+          retention-days: 1
+
   deploy:
-    needs: [changes, build-and-push]
-    if: needs.changes.outputs.has_services == 'true'
+    needs: [discover, build-and-push]
+    if: needs.discover.outputs.has_services == 'true'
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Download build results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: build-result-*
+          path: build-results
+          merge-multiple: true
+
+      - name: Evaluate deploy plan
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          K8S_CHANGED: ${{ needs.discover.outputs.k8s_changed }}
+        run: |
+          set -euo pipefail
+
+          results="$(jq -cs 'sort_by(.service)' build-results/build-result-*.json)"
+          any_image_changed="$(jq -r 'any(.[]; .changed)' <<< "$results")"
+          service_tags="$(jq -r 'map("\(.service)=\(.tag)") | join(",")' <<< "$results")"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$any_image_changed" = "true" ] || [ "$K8S_CHANGED" = "true" ]; then
+            should_deploy="true"
+            echo "Deploy required (event=$EVENT_NAME, any_image_changed=$any_image_changed, k8s_changed=$K8S_CHANGED): $service_tags"
+          else
+            should_deploy="false"
+            echo "All built images match existing GHCR :latest and k8s/ is unchanged; skipping deploy."
+          fi
+
+          {
+            echo "should_deploy=$should_deploy"
+            echo "service_tags=$service_tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.plan.outputs.should_deploy == 'true'
+        uses: actions/checkout@v7
 
       - name: Connect to Tailscale
+        if: steps.plan.outputs.should_deploy == 'true'
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
 
       - name: Configure SSH and verify laptop reachability
+        if: steps.plan.outputs.should_deploy == 'true'
         shell: bash
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -187,6 +280,7 @@ jobs:
           fi
 
       - name: Sync k8s manifests to laptop
+        if: steps.plan.outputs.should_deploy == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -202,23 +296,22 @@ jobs:
           '
 
       - name: Run pre-rollout migrations and deploy on minikube
+        if: steps.plan.outputs.should_deploy == 'true'
         shell: bash
         env:
-          SHORT_SHA: ${{ needs.changes.outputs.short_sha }}
-          SERVICES_JSON: ${{ needs.changes.outputs.services }}
+          SHORT_SHA: ${{ needs.discover.outputs.short_sha }}
+          SERVICE_TAGS_CSV: ${{ steps.plan.outputs.service_tags }}
         run: |
           set -euo pipefail
 
-          SERVICES_CSV="$(jq -r 'join(",")' <<< "$SERVICES_JSON")"
-
-          ssh -o ConnectTimeout=15 laptop "bash -se -- '$SHORT_SHA' '$SERVICES_CSV' '$IMAGE_REGISTRY'" <<'EOF'
+          ssh -o ConnectTimeout=15 laptop "bash -se -- '$SHORT_SHA' '$SERVICE_TAGS_CSV' '$IMAGE_REGISTRY'" <<'EOF'
           set -euo pipefail
           export PATH="$HOME/.local/bin:/usr/local/bin:/snap/bin:$PATH"
 
           SHORT_SHA="$1"
-          SERVICES_CSV="$2"
+          SERVICE_TAGS_CSV="$2"
           IMAGE_REGISTRY="$3"
-          IFS=',' read -r -a SERVICES <<< "$SERVICES_CSV"
+          IFS=',' read -r -a SERVICE_TAGS <<< "$SERVICE_TAGS_CSV"
 
           if ! command -v kubectl >/dev/null 2>&1; then
             echo "Error: kubectl is not installed or not on PATH on the laptop." >&2
@@ -246,18 +339,20 @@ jobs:
           kubectl apply -f k8s/postgres/
           kubectl -n metaverse rollout status deployment/postgres --timeout=120s
 
-          # 4. Run pre-rollout DB migration Job when the http image is being deployed
-          run_migrations=false
-          for svc in "${SERVICES[@]}"; do
+          # 4. Run pre-rollout DB migration Job when the http image is part of this deploy
+          http_tag=""
+          for entry in "${SERVICE_TAGS[@]}"; do
+            svc="${entry%%=*}"
+            tag="${entry#*=}"
             if [ "$svc" = "http" ]; then
-              run_migrations=true
+              http_tag="$tag"
               break
             fi
           done
 
-          if [ "$run_migrations" = "true" ]; then
+          if [ -n "$http_tag" ]; then
             MIGRATE_JOB="db-migrate-${SHORT_SHA}"
-            MIGRATE_IMAGE="${IMAGE_REGISTRY}/http:sha-${SHORT_SHA}"
+            MIGRATE_IMAGE="${IMAGE_REGISTRY}/http:${http_tag}"
             echo "Running pre-rollout migration Job ${MIGRATE_JOB} (${MIGRATE_IMAGE})..."
 
             # Delete any prior job for the same SHA so workflow_dispatch re-runs are idempotent
@@ -267,7 +362,7 @@ jobs:
             rendered_job="$(
               sed -E \
                 -e "s|^  name: db-migrate$|  name: ${MIGRATE_JOB}|" \
-                -e "s|(image: ${ESCAPED_REGISTRY}/http)(:[^[:space:]]*)?$|\1:sha-${SHORT_SHA}|" \
+                -e "s|(image: ${ESCAPED_REGISTRY}/http)(:[^[:space:]]*)?$|\1:${http_tag}|" \
                 k8s/jobs/db-migrate.yaml
             )"
 
@@ -294,15 +389,18 @@ jobs:
             echo "Updating k8s/kustomization.yaml image tags with kustomize..."
             (
               cd k8s
-              for svc in "${SERVICES[@]}"; do
-                kustomize edit set image "${IMAGE_REGISTRY}/${svc}=${IMAGE_REGISTRY}/${svc}:sha-${SHORT_SHA}"
+              for entry in "${SERVICE_TAGS[@]}"; do
+                svc="${entry%%=*}"
+                tag="${entry#*=}"
+                kustomize edit set image "${IMAGE_REGISTRY}/${svc}=${IMAGE_REGISTRY}/${svc}:${tag}"
               done
             )
           else
             echo "Notice: standalone kustomize binary not found; updating k8s/kustomization.yaml via awk fallback."
-            for svc in "${SERVICES[@]}"; do
+            for entry in "${SERVICE_TAGS[@]}"; do
+              svc="${entry%%=*}"
+              tag="${entry#*=}"
               img="${IMAGE_REGISTRY}/${svc}"
-              tag="sha-${SHORT_SHA}"
               tmp_file="$(mktemp)"
               if ! awk -v img="$img" -v tag="$tag" '
                 BEGIN { in_img = 0; updated = 0 }
@@ -340,7 +438,8 @@ jobs:
           kubectl apply -k k8s/
 
           # 6. Verify rollout health for each deployed service
-          for svc in "${SERVICES[@]}"; do
+          for entry in "${SERVICE_TAGS[@]}"; do
+            svc="${entry%%=*}"
             echo "Verifying rollout for deployment/${svc}..."
             if ! kubectl -n metaverse rollout status "deployment/${svc}" --timeout=120s; then
               echo "Error: Rollout failed for deployment/${svc}." >&2
@@ -351,7 +450,7 @@ jobs:
             fi
           done
 
-          echo "Deployment completed successfully for: ${SERVICES_CSV} (sha-${SHORT_SHA})."
+          echo "Deployment completed successfully for: ${SERVICE_TAGS_CSV}."
           EOF
 
       - name: Clean up SSH key
