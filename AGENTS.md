@@ -10,6 +10,7 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 2. **TypeScript end-to-end**: Keep shared types, validation schemas, and WebSocket/HTTP message contracts in a shared workspace package (`packages/shared`) so frontend and backend stay strictly in sync.
 3. **Clean separation for scaling**: Keep stateless HTTP APIs, stateful real-time WebSocket servers, frontend UI, and database access cleanly separated under `apps/` and `packages/`.
 4. **URL-only database access & DI**: `packages/db` (`createDb(databaseUrl)`, `runMigrations(databaseUrl)`) never reads global env vars or holds module singletons. Pass `{ db }` via dependency injection (e.g., `createApp({ db })`) so unit/functionality tests can stub or omit `db` and integration tests can target isolated temporary databases.
+5. **Zero-downtime / backward-compatible DB migrations (Expand-and-Contract)**: Pre-rollout migration Jobs (`k8s/jobs/db-migrate.yaml`) update PostgreSQL *before* old pods are terminated. No two consecutive rollouts may have conflicting schema access patterns—older servers running the previous Drizzle schema must continue operating cleanly while new servers roll out. Split breaking changes (column/table drops, renames, non-null or constraint tightening) across at least two releases (`Expand` → deploy → `Contract`).
 
 ## Repository Structure
 - `apps/http` — Stateless HTTP API server (`@2d-metaverse/http`) using **Hono** with `@hono/node-server`, organized into sub-routers (`src/routes/health.ts`, `src/routes/auth.ts`, `src/routes/users.ts`) with stateless JWT verification middleware (`src/middleware/auth.ts`). `DATABASE_URL` is optional at startup in `src/index.ts`.
@@ -17,6 +18,8 @@ Build a multiplayer **2D Metaverse** where users move around a 2D map with `WASD
 - `packages/db` — Shared PostgreSQL schema, Drizzle ORM client factory (`createDb`), programmatic migrator (`runMigrations`), and SQL migrations (`drizzle/`), referenced via `workspace:*`.
 - `packages/shared` — Internal shared TypeScript types and API contracts (`@2d-metaverse/shared`), referenced via `workspace:*`.
 - `compose.yaml` — Root Docker Compose config defining the `postgres` service (reused by `.devcontainer/compose.yaml`).
+- `k8s/` — Kubernetes and Kustomize manifests (`k8s/kustomization.yaml`) for the `metaverse` namespace, including PostgreSQL, `apps/*` services, `k8s/secrets.example.env`, and the pre-rollout migration Job template (`k8s/jobs/db-migrate.yaml`).
+- `.github/workflows/cd.yml` — Continuous Deployment workflow that auto-discovers `apps/*/Dockerfile`, pushes images to public GHCR (`ghcr.io/mrbottletree/2d-metaverse/<service>`), runs pre-rollout DB migrations, and deploys to a Linux laptop running `minikube` via Tailscale + OpenSSH and Kustomize.
 - `scripts/load-env.mjs` — Zero-dependency Node 22 preload script (`node --import ../../scripts/load-env.mjs`) that silently loads `.env` / `.env.local` (precedence: shell/`containerEnv` > package `.env.local` > package `.env` > root `.env.local` > root `.env`). Reuse this in new apps' `dev`/`start`/`test` scripts and keep `turbo.json` `inputs`/`env` updated.
 - `.devcontainer/` — Compose-based Debian Bookworm + Node 22 Linux environment with PostgreSQL for Windows/macOS/Linux hosts.
 - `.agents/rules/` — Antigravity workspace-specific rules.
